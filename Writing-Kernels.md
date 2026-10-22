@@ -52,6 +52,7 @@ it.
 | `avx512vnni` | `vpdpbusd` on two blocks at once. There is no 512-bit `psignb`, so negate `w` with `mask_sub` where `x < 0`. |
 | `neon` | `vmull_s8` + `vpadalq_s16` (works on ARMv7 and AArch64). |
 | `neon_dotprod` | `vdotq_s32`. |
+| `neon_i8mm` | `vmmlaq_s32` (`smmla`), batched prefill only: 2 rows × 2 tokens per instruction. |
 | `sve` | `svdot_s32` over `svcntb()` bytes. Per-block scales come from a gather, so any vector length works. |
 
 Q4 kernels unpack nibbles first (`& 0x0F`, `>> 4`, subtract 8) and then reuse
@@ -62,6 +63,48 @@ and used four times. They convert int32 lanes to float, multiply by the block
 scale `d_w · d_x`, and reduce horizontally only once per row. With that
 deferred reduction, precision is bounded by the magnitude of the products, and
 `test_kernels` measures error against exactly that scale.
+
+## Packed kernels
+
+ISAs with packed kernels implement four more functions over the layout in
+[`core/pack.h`](https://github.com/JonPark0/isa-lm/blob/main/core/pack.h):
+
+```c
+void ml_k_matvec_q8_pk_<isa>(float *y, const ml_qtensor *W, const ml_qact *x, int r0, int r1);
+void ml_k_matvec_q4_pk_<isa>(float *y, const ml_qtensor *W, const ml_qact *x, int r0, int r1);
+void ml_k_matmul_q8_pk_<isa>(float *Y, int ldy, const ml_qtensor *W, const ml_qbatch *X, int r0, int r1);
+void ml_k_matmul_q4_pk_<isa>(float *Y, int ldy, const ml_qtensor *W, const ml_qbatch *X, int r0, int r1);
+```
+
+`W->pq` and `W->pd` hold the packed quants and scales. `r0` is a multiple of
+the group size, and rows at or above `r1` must not be written.
+
+To register them, define the following in the ISA header, then add a branch
+for the ISA to both packed `#if` chains in `config/ml_config.h`:
+
+- `ML_HAS_MATVEC_PK_<ISA>` and, if the matmul exists, `ML_HAS_MATMUL_PK_<ISA>`;
+- the group size `ML_PACK_G`, the Q8 offset `ML_PACK_Q8_OFFSET` (128 if the dot
+  instruction needs unsigned weights), and `ML_PACK_Q8`, set to 0 to leave Q8
+  row-major.
+
+An ISA with a packed matvec but no matmul falls back to `ml_k_matmul_*_pk_loop`.
+An ISA may also add only a matmul on another ISA's layout, as `neon_i8mm` does
+on the NEON dotprod one: define `ML_HAS_MATMUL_PK_<ISA>` and put it in the
+matmul chain only.
+
+Write a matmul's tile as an `ML_INLINE` function of the token count, mark its
+loops over tokens `ML_UNROLL`, and call it through `PK_TILES`
+(`kernels/x86_pack.h`), which passes the count as a constant. GCC otherwise
+keeps the per-token accumulators on the stack, which costs up to 1.6× in
+prefill speed.
+
+The tests hold packed kernels to these rules:
+
+- **Matvec:** must match the scalar row-major kernel. It is bit-exact with unit
+  scales, and within 1e-5 of the product magnitude otherwise.
+- **Matmul:** each token's column must equal that ISA's packed matvec **bit for
+  bit**. Keep the float operations in the same order: the same multiply, then
+  the same add or FMA.
 
 ## Replacing a kernel with assembly
 

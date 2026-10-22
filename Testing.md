@@ -4,11 +4,11 @@
 
 | Command | What it checks |
 |---------|----------------|
-| `make ISA=X test` | C unit tests: `test_arena`, `test_quant`, `test_kernels`, `test_load`, `test_sampler`, `test_threads` |
+| `make ISA=X test` | C unit tests: `test_arena`, `test_quant`, `test_kernels` (including the packed and batched kernels), `test_load`, `test_sampler`, `test_threads` |
 | `make ISA=X e2e` | `tests/test_e2e.sh` runs `ml_run` against the numpy reference, the scalar build, and CLI edge cases |
 | `python3 -m pytest tests` | the Python tools: format round trips, the reference forward, both converters, RoPE scaling |
 | `make guard-test` | x86 ISA guard, using `qemu-x86_64 -cpu core2duo/Nehalem/SandyBridge/Haswell` |
-| `make guard-test-arm` | AArch64 ISA guard, using `qemu-aarch64 -cpu cortex-a53/cortex-a76/max` |
+| `make guard-test-arm` | AArch64 ISA guard, using `qemu-aarch64 -cpu cortex-a53/cortex-a76/neoverse-n2/max` |
 | `make ISA=sve CROSS=aarch64-linux-gnu- test-sve` | the SVE build at 128-bit and 512-bit vector length |
 | `make test-all` | everything above for every ISA, then a summary table |
 
@@ -45,6 +45,19 @@ The first lines of the output name the kernel each op resolved to, for example
   more tokens than `max_seq` exits with code 2.
 - **Threads:** `-t 3/4/7` give logits identical to `-t 1`, and `ml_run` reports
   the thread count it used.
+- **Packing:** builds with packed kernels really pack (`packed: G` matches
+  `--help`), and `--no-pack` also matches the reference.
+- **Batched prefill:** `--batch 1`, `--batch 5` and the default produce
+  byte-identical logits, and generated text is the same with and without
+  batching.
+- **Real model (`make test-all`, needs network):** stories15M logits from the
+  scalar and avx2 builds, packed and `--no-pack`, are compared with the numpy
+  reference using `compare_logits.py --kl 1e-2`. That mode checks that the
+  argmax matches, at least 4 of the top 5 tokens agree, and the KL divergence is
+  small. A real model can have an activation sitting exactly on a quantization
+  rounding tie. Two valid implementations can then round it differently, which
+  moves logits by up to about 2% while the distribution stays the same (KL
+  ~1e-3). The random-model tests keep the strict 1e-3 relative bound.
 - **Bad input:** malformed options (`-n 5x`, ids out of range, NaN
   temperature, …) exit with code 2, and `--help` exits with code 0.
 
@@ -71,6 +84,7 @@ model must fail with `ML_E_NOMEM` instead of corrupting memory.
 sudo apt-get install qemu-user gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
 make ISA=neon CROSS=arm-linux-gnueabihf- test e2e
 make ISA=neon_dotprod CROSS=aarch64-linux-gnu- test e2e
+make ISA=neon_i8mm CROSS=aarch64-linux-gnu- test e2e      # qemu -cpu max has i8mm
 ```
 
 ## Sanitizers
@@ -91,8 +105,9 @@ make ISA=avx2 THREADS=pthread EXTRA_CFLAGS="-fsanitize=thread -g" EXTRA_LDFLAGS=
   - CMake and MinGW builds;
   - pytest;
   - a download of `stories15M` from llama2.c, followed by text generation.
-- **`arm64`** (ubuntu-24.04-arm) runs scalar, neon, neon_dotprod and sve tests
-  natively on Arm hardware, then prints a benchmark.
+- **`arm64`** (ubuntu-24.04-arm) runs scalar, neon, neon_dotprod, neon_i8mm
+  and sve tests natively on Arm hardware (each only if the CPU has the
+  extension), then prints a benchmark.
 
 ## Benchmarking
 
@@ -109,28 +124,74 @@ build/avx2-pt/ml_bench bench.mlb -n 128 -t 4        # THREADS=pthread build
 - `quantize_q8` time for 4096 values;
 - tokens/s on the model you pass, with greedy decoding.
 
-Results from a 4-vCPU x86 VM with AVX-512 VNNI, single-threaded (the VM is
-shared, so expect ±10% noise):
+`ml_bench` also times the packed kernels (`matvec_q8_pk`, `matvec_q4_pk`) when
+the build has them.
 
-| ISA        | matvec Q8 GOPS | matvec Q4 GOPS | tok/s Q8 | tok/s Q4 |
-|------------|---------------:|---------------:|---------:|---------:|
-| scalar     |  8.8 |  7.3 | 212 | 203 |
-| sse2       | 17.5 | 14.7 | 458 | 357 |
-| sse41      | 27.2 | 16.8 | 529 | 476 |
-| avx2       | 36.8 | 27.0 | 811 | 703 |
-| avxvnni    | 39.7 | 26.2 | 759 | 589 |
-| avx512vnni | 43.0 | 28.9 | 854 | 659 |
+All x86 results below are from a 4-vCPU VM with AVX-512 VNNI. The kernel and
+prefill tables were measured in one session, as the best of several runs
+pinned to one core. The VM is shared, so expect ±10% noise.
 
-Thread scaling for the avx2 build with `THREADS=pthread`:
+**Kernel throughput, single thread** (`ml_bench`, 4096×4096, GOPS):
 
-| Model | `-t 1` | `-t 4` |
-|-------|-------:|-------:|
-| dim 512 | about 750 tok/s | 1376 tok/s |
-| dim 2048, Q4 | 24 tok/s | 76 tok/s |
+| ISA        | Q8 row-major | Q8 packed | Q4 row-major | Q4 packed |
+|------------|-------------:|----------:|-------------:|----------:|
+| sse2       | 24.7 | 28.5 | 18.3 | 34.5 |
+| sse41      | 35.6 | 33.5 | 22.0 | 47.6 |
+| avx2       | 47.2 | 48.5 | 33.8 | 76.0 |
+| avxvnni    | 47.1 | 51.3 | 34.8 | 77.7 |
+| avx512vnni | 50.3 | 52.0 | 51.3 | 91.3 |
+
+At this size Q8 is limited by memory bandwidth, so packing mostly helps Q4.
+When the matrix fits in cache (768×768), the packed kernels reach 92 GOPS on
+avx2 and 129–139 GOPS on avx512vnni.
+
+**Decoding**, dim-2048 model, avx512vnni (tok/s):
+
+| Format | `-t 1` row-major | `-t 1` packed | `-t 4` row-major | `-t 4` packed |
+|--------|-----------------:|--------------:|-----------------:|--------------:|
+| Q8 | 26 | 39 | 81 | 116 |
+| Q4 | 24 | 53 | 98 | 181 |
+
+**Prompt prefill**, 64 tokens, dim-2048 model (4 layers, hidden 5632, vocab
+32000), packed weights, `-t 1` (tok/s):
+
+| ISA        | Q8 `--batch 1` | Q8 batched | Q4 `--batch 1` | Q4 batched |
+|------------|---------------:|-----------:|---------------:|-----------:|
+| sse2       | 34.9 | 100.8 |  73.3 |  92.9 |
+| sse41      | 30.4 | 114.4 |  92.9 | 178.2 |
+| avx2       | 41.4 | 202.7 | 156.4 | 394.9 |
+| avxvnni    | 44.5 | 311.9 | 152.7 | 484.2 |
+| avx512vnni | 67.4 | 339.3 | 211.1 | 558.3 |
+
+Packing the SSE2 build raised its Q8 prefill from 51 to 93 tok/s and its Q8
+decode from 16 to 24 tok/s; Q4 decode went from 23 to about 40 tok/s.
+
+The batched kernels run each tile through a body instantiated for a constant
+token count (`PK_TILES`, `ML_UNROLL`), so the per-token accumulators stay in
+registers. Before that, GCC kept them on the stack, and batched prefill was
+1.2–1.6× slower (avx2 Q4 292, avxvnni Q8 197, avx512vnni Q4 384 tok/s).
+
+**Arm, single thread** (GitHub `ubuntu-24.04-arm` runner, Neoverse-class
+cores). These numbers come from the CI benchmark step, which publishes them as
+annotations. The model is dim 1024, 4 layers, hidden 2816.
+
+| ISA | Q4 4096² GOPS (row-major → packed) | Q4 decode tok/s | Q4 prefill tok/s | Q8 prefill tok/s |
+|-----|-----------------------------------:|----------------:|-----------------:|-----------------:|
+| neon (no dot product) | 16.7 → 30.6 | 152 → 267 | 184 → 326 | 224 → 290 |
+| neon_dotprod | 29.5 → 67.6 | 261 → 550 | 320 → 948 | 436 → 1144 |
+| neon_i8mm | 29.5 → 67.6 | 261 → 550 | 320 → 1167 | 433 → 1418 |
+
+The neon_dotprod packed kernels use `vdotq_laneq_s32`, so each step reads its 4
+activation bytes from a vector lane instead of broadcasting them. neon_i8mm
+decodes with the same kernels and prefills on `smmla`, 23–24% faster than
+`sdot`.
 
 ## Wiki
 
-The GitHub wiki is generated from `README.md` and `docs/`; edit those, then:
+The GitHub wiki is generated from `README.md` and `docs/`; edit those, never
+the wiki. `.github/workflows/wiki.yml` runs `tools/sync_wiki.py` on every push
+to `main` that touches them and pushes the result with `GITHUB_TOKEN`; it can
+also be started by hand from the Actions tab. To sync without Actions:
 
 ```sh
 git clone https://github.com/JonPark0/isa-lm.wiki.git wiki

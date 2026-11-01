@@ -1,6 +1,7 @@
 **isa-lm**
 
 - [[Home]]
+- [[FAQ]]
 - [[User Guide|User-Guide]]
 - [[Architecture]]
 - [[File Format|File-Format]]

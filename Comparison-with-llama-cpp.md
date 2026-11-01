@@ -6,6 +6,11 @@ levels; the [GitHub runners](#github-runners) section repeats the comparison
 on an x86-64 machine without AVX-512 and on AArch64 at three levels.
 `scripts/compare_llamacpp.sh` reproduces each run.
 
+![isa-lm decode speed relative to llama.cpp at each ISA level, one thread](https://raw.githubusercontent.com/JonPark0/isa-lm/main/docs/assets/decode-ratio.svg)
+
+The chart shows the one-thread decode ratios of the tables below
+(`scripts/sync_docs.py` draws it from them).
+
 ## Setup
 
 - **Machine:** 4 vCPUs of an Intel Xeon at 2.10 GHz (Emerald Rapids) with

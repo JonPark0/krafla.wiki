@@ -67,7 +67,7 @@ deferred reduction, precision is bounded by the magnitude of the products, and
 ## Packed kernels
 
 ISAs with packed kernels implement four more functions over the layout in
-[`core/pack.h`](https://github.com/JonPark0/isa-lm/blob/main/core/pack.h):
+[`core/pack.h`](https://github.com/JonPark0/krafla/blob/main/core/pack.h):
 
 ```c
 void ml_k_matvec_q8_pk_<isa>(float *y, const ml_qtensor *W, const ml_qact *x, int r0, int r1);
@@ -120,4 +120,4 @@ The tests hold packed kernels to these rules:
 `objdump -d build/sse2-asm/test_kernels | grep -A4 '<ml_k_add_sse2>:'`.
 
 ---
-_Generated from [`docs/kernels.md`](https://github.com/JonPark0/isa-lm/blob/main/docs/kernels.md); edit it there._
+_Generated from [`docs/kernels.md`](https://github.com/JonPark0/krafla/blob/main/docs/kernels.md); edit it there._

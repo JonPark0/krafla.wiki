@@ -245,4 +245,4 @@ order. Encoding applies the lowest-ranked applicable merge first, the
 leftmost among equal ranks, which is what the `tokenizers` library does.
 
 ---
-_Generated from [`docs/file-format.md`](https://github.com/JonPark0/isa-lm/blob/main/docs/file-format.md); edit it there._
+_Generated from [`docs/file-format.md`](https://github.com/JonPark0/krafla/blob/main/docs/file-format.md); edit it there._

@@ -3,6 +3,7 @@
 - [[Home]]
 - [[FAQ]]
 - [[User guide|User-Guide]]
+- [[Server]]
 - [[Architecture]]
 - [[File formats|File-Format]]
 - [[Writing kernels|Writing-Kernels]]
